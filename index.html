@@ -125,7 +125,7 @@ function yin(buf, sr) {
   for (let tau=1; tau<=tauMax; tau++){ run+=d[tau]; d[tau]=run? d[tau]*tau/run : 1; }
   let tau=-1;
   for (let t=tauMin; t<=tauMax; t++) {
-    if (d[t] < 0.12) { while (t+1<=tauMax && d[t+1]<d[t]) t++; tau=t; break; }
+    if (d[t] < 0.2) { while (t+1<=tauMax && d[t+1]<d[t]) t++; tau=t; break; }
   }
   if (tau<0) return -1;
   // parabolic interpolation
@@ -148,6 +148,9 @@ async function start() {
     const src = ctx.createMediaStreamSource(stream);
     analyser = ctx.createAnalyser(); analyser.fftSize = 4096;
     src.connect(analyser);
+    // Safari may not process the graph unless it reaches the output; mute it.
+    const mute = ctx.createGain(); mute.gain.value = 0;
+    analyser.connect(mute); mute.connect(ctx.destination);
     buf = new Float32Array(analyser.fftSize);
     running = true; startBtn.style.display='none'; msg.textContent='Play one string.';
     keepAwake(); loop();
@@ -167,7 +170,8 @@ function loop() {
   analyser.getFloatTimeDomainData(buf);
   let rms=0; for (let i=0;i<buf.length;i++) rms+=buf[i]*buf[i]; rms=Math.sqrt(rms/buf.length);
   const now = performance.now();
-  let f = rms > 0.008 ? yin(buf, ctx.sampleRate) : -1;
+  let f = rms > 0.002 ? yin(buf, ctx.sampleRate) : -1;
+  msg.textContent = 'Level: ' + (rms*1000).toFixed(1) + ' · ' + ctx.sampleRate + ' Hz · ' + ctx.state;
   if (f > 0) {
     hist.push(f); if (hist.length>5) hist.shift();
     const med = [...hist].sort((a,b)=>a-b)[hist.length>>1];
