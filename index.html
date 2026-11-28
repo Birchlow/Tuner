@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Tuner">
+<meta name="theme-color" content="#111">
+<title>Tuner</title>
+<style>
+  :root { --bg:#111; --fg:#eee; --dim:#777; --ok:#3ddc84; --warn:#f5a623; --bad:#ff5252; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font-family:-apple-system,system-ui,sans-serif; user-select:none; -webkit-user-select:none; }
+  body { display:flex; flex-direction:column; align-items:center;
+    padding:calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 16px); }
+  header { width:100%; max-width:480px; display:flex; gap:8px; justify-content:space-between; align-items:center; }
+  select,button { font:inherit; color:var(--fg); background:#222; border:1px solid #333; border-radius:10px; padding:8px 10px; }
+  .a4 { display:flex; align-items:center; gap:6px; color:var(--dim); font-size:14px; }
+  .a4 button { padding:4px 10px; }
+  main { flex:1; width:100%; max-width:480px; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  #note { font-size:120px; font-weight:700; line-height:1; min-height:120px; transition:color .15s; }
+  #note sub { font-size:36px; color:var(--dim); font-weight:500; }
+  #cents { font-size:22px; color:var(--dim); margin-top:6px; min-height:28px; }
+  #freq { font-size:15px; color:var(--dim); margin-top:2px; min-height:20px; }
+  .meter { position:relative; width:100%; height:70px; margin-top:28px; }
+  .scale { position:absolute; inset:0; }
+  .tick { position:absolute; bottom:0; width:2px; background:#444; transform:translateX(-1px); }
+  .tick.c { background:var(--ok); height:100%!important; width:3px; }
+  #needle { position:absolute; bottom:0; left:50%; width:6px; height:100%; border-radius:3px;
+    background:var(--fg); transform:translateX(-3px); transition:left .08s linear, background .15s; }
+  .labels { display:flex; justify-content:space-between; width:100%; color:var(--dim); font-size:12px; margin-top:6px; }
+  #strings { display:flex; gap:8px; margin-top:36px; flex-wrap:wrap; justify-content:center; }
+  #strings div { width:46px; height:46px; border-radius:50%; border:2px solid #333; display:flex;
+    align-items:center; justify-content:center; font-weight:600; color:var(--dim); transition:all .15s; }
+  #strings div.active { border-color:var(--fg); color:var(--fg); }
+  #strings div.done { border-color:var(--ok); color:var(--ok); }
+  #start { margin-top:auto; font-size:20px; padding:16px 40px; border-radius:14px; background:var(--ok); color:#000; border:none; font-weight:700; }
+  #msg { color:var(--dim); font-size:14px; text-align:center; margin-top:10px; min-height:18px; }
+</style>
+</head>
+<body>
+<header>
+  <select id="tuning">
+    <option value="E2 A2 D3 G3 B3 E4">Standard (EADGBE)</option>
+    <option value="D2 A2 D3 G3 B3 E4">Drop D</option>
+    <option value="Eb2 Ab2 Db3 Gb3 Bb3 Eb4">Half step down</option>
+    <option value="D2 G2 D3 G3 B3 D4">Open G</option>
+    <option value="D2 A2 D3 F#3 A3 D4">Open D</option>
+    <option value="D2 A2 D3 G3 A3 D4">DADGAD</option>
+    <option value="chromatic">Chromatic</option>
+  </select>
+  <div class="a4">A4 <button id="a4m">−</button><span id="a4v">440</span><button id="a4p">+</button></div>
+</header>
+
+<main>
+  <div id="note">–</div>
+  <div id="cents"></div>
+  <div id="freq"></div>
+  <div class="meter"><div class="scale" id="scale"></div><div id="needle"></div></div>
+  <div class="labels"><span>−50</span><span>flat · sharp</span><span>+50</span></div>
+  <div id="strings"></div>
+</main>
+
+<button id="start">Start</button>
+<div id="msg">Tap Start and allow the microphone.</div>
+
+<script>
+const NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+const FLATS = {Db:'C#',Eb:'D#',Gb:'F#',Ab:'G#',Bb:'A#'};
+let A4 = 440;
+try { A4 = +localStorage.getItem('a4') || 440; } catch(e) {}
+
+const $ = id => document.getElementById(id);
+const noteEl=$('note'), centsEl=$('cents'), freqEl=$('freq'), needle=$('needle'),
+      stringsEl=$('strings'), tuningSel=$('tuning'), msg=$('msg'), startBtn=$('start');
+
+try { const t = localStorage.getItem('tuning'); if (t) tuningSel.value = t; } catch(e) {}
+
+// meter ticks
+for (let c=-50; c<=50; c+=10) {
+  const t=document.createElement('div'); t.className='tick'+(c===0?' c':'');
+  t.style.left=(50+c)+'%'; t.style.height=(c%50===0?60:35)+'%'; $('scale').appendChild(t);
+}
+
+function midiFromName(n) {
+  const m = n.match(/^([A-G][b#]?)(-?\d)$/);
+  let p = m[1]; if (FLATS[p]) p = FLATS[p];
+  return NAMES.indexOf(p) + (+m[2] + 1) * 12;
+}
+const midiToFreq = m => A4 * Math.pow(2, (m - 69) / 12);
+const freqToMidi = f => 69 + 12 * Math.log2(f / A4);
+const label = m => { const r=Math.round(m); return {n:NAMES[((r%12)+12)%12], o:Math.floor(r/12)-1}; };
+
+let strings = [];
+function buildStrings() {
+  const v = tuningSel.value;
+  stringsEl.innerHTML = '';
+  strings = v === 'chromatic' ? [] : v.split(' ').map(n => {
+    const el=document.createElement('div'); el.textContent=n.replace(/-?\d$/,'');
+    stringsEl.appendChild(el); return {midi:midiFromName(n), el, held:0};
+  });
+}
+buildStrings();
+tuningSel.onchange = () => { try{localStorage.setItem('tuning',tuningSel.value);}catch(e){} buildStrings(); };
+
+function setA4(v){ A4=Math.max(415,Math.min(466,v)); $('a4v').textContent=A4; try{localStorage.setItem('a4',A4);}catch(e){} }
+setA4(A4);
+$('a4m').onclick=()=>setA4(A4-1); $('a4p').onclick=()=>setA4(A4+1);
+
+// YIN pitch detection
+const MIN_F=60, MAX_F=1200;
+function yin(buf, sr) {
+  const tauMin=Math.floor(sr/MAX_F), tauMax=Math.ceil(sr/MIN_F);
+  const W = buf.length - tauMax;
+  if (W < tauMax) return -1;
+  const d = new Float32Array(tauMax+1);
+  for (let tau=1; tau<=tauMax; tau++) {
+    let s=0; for (let i=0;i<W;i++){ const x=buf[i]-buf[i+tau]; s+=x*x; } d[tau]=s;
+  }
+  // cumulative mean normalised difference
+  let run=0; d[0]=1;
+  for (let tau=1; tau<=tauMax; tau++){ run+=d[tau]; d[tau]=run? d[tau]*tau/run : 1; }
+  let tau=-1;
+  for (let t=tauMin; t<=tauMax; t++) {
+    if (d[t] < 0.12) { while (t+1<=tauMax && d[t+1]<d[t]) t++; tau=t; break; }
+  }
+  if (tau<0) return -1;
+  // parabolic interpolation
+  let x=tau;
+  if (tau>1 && tau<tauMax) {
+    const a=d[tau-1], b=d[tau], c=d[tau+1], den=a+c-2*b;
+    if (den) x = tau + (a-c)/(2*den);
+  }
+  return sr/x;
+}
+
+let ctx, analyser, buf, hist=[], lastSeen=0, wakeLock=null, running=false;
+
+async function start() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio:{
+      echoCancellation:false, noiseSuppression:false, autoGainControl:false }});
+    ctx = new (window.AudioContext||window.webkitAudioContext)();
+    await ctx.resume();
+    const src = ctx.createMediaStreamSource(stream);
+    analyser = ctx.createAnalyser(); analyser.fftSize = 4096;
+    src.connect(analyser);
+    buf = new Float32Array(analyser.fftSize);
+    running = true; startBtn.style.display='none'; msg.textContent='Play one string.';
+    keepAwake(); loop();
+  } catch(e) {
+    msg.textContent = 'Microphone not available: ' + e.message + '. The page must load over HTTPS.';
+  }
+}
+
+async function keepAwake(){
+  try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch(e) {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState==='visible' && running) { ctx && ctx.resume(); keepAwake(); }
+});
+
+function loop() {
+  analyser.getFloatTimeDomainData(buf);
+  let rms=0; for (let i=0;i<buf.length;i++) rms+=buf[i]*buf[i]; rms=Math.sqrt(rms/buf.length);
+  const now = performance.now();
+  let f = rms > 0.008 ? yin(buf, ctx.sampleRate) : -1;
+  if (f > 0) {
+    hist.push(f); if (hist.length>5) hist.shift();
+    const med = [...hist].sort((a,b)=>a-b)[hist.length>>1];
+    show(med); lastSeen = now;
+  } else if (now - lastSeen > 1200) {
+    hist=[]; idle();
+  }
+  requestAnimationFrame(loop);
+}
+
+function show(f) {
+  const m = freqToMidi(f);
+  let target;
+  if (strings.length) {
+    let best=null, bd=1e9;
+    for (const s of strings) { const dd=Math.abs(m-s.midi); if (dd<bd){bd=dd;best=s;} }
+    target = best.midi;
+    strings.forEach(s => s.el.classList.toggle('active', s===best));
+    var cur = best;
+  } else target = Math.round(m);
+
+  const cents = (m - target) * 100;
+  const L = label(target);
+  noteEl.innerHTML = L.n + '<sub>' + L.o + '</sub>';
+  const ac = Math.abs(cents);
+  const col = ac < 5 ? 'var(--ok)' : ac < 15 ? 'var(--warn)' : 'var(--bad)';
+  noteEl.style.color = col; needle.style.background = col;
+  const clamp = Math.max(-50, Math.min(50, cents));
+  needle.style.left = (50 + clamp) + '%';
+  centsEl.textContent = (ac<5 ? 'In tune' : (cents<0 ? 'Tune up ' : 'Tune down ')) +
+    ' (' + (cents>0?'+':'') + cents.toFixed(0) + ' cents)';
+  freqEl.textContent = f.toFixed(1) + ' Hz → ' + midiToFreq(target).toFixed(1) + ' Hz';
+
+  if (cur) {
+    if (ac < 5) { cur.held++; if (cur.held > 15) cur.el.classList.add('done'); }
+    else { cur.held = 0; }
+  }
+}
+
+function idle() {
+  noteEl.textContent='–'; noteEl.style.color='var(--fg)';
+  centsEl.textContent=''; freqEl.textContent='';
+  needle.style.left='50%'; needle.style.background='var(--fg)';
+  strings.forEach(s=>s.el.classList.remove('active'));
+}
+
+startBtn.onclick = start;
+</script>
+</body>
+</html>
