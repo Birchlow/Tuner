@@ -122,32 +122,39 @@ $('a4m').onclick=()=>setA4(A4-1); $('a4p').onclick=()=>setA4(A4+1);
 
 // YIN pitch detection
 const MIN_F=60, MAX_F=1200;
-function yin(buf, sr, minF=MIN_F, maxF=MAX_F) {
-  const tauMin=Math.floor(sr/maxF), tauMax=Math.ceil(sr/minF);
-  const W = buf.length - tauMax;
-  if (W < tauMax) return -1;
-  const d = new Float32Array(tauMax+1);
-  for (let tau=1; tau<=tauMax; tau++) {
-    let s=0; for (let i=0;i<W;i++){ const x=buf[i]-buf[i+tau]; s+=x*x; } d[tau]=s;
+// McLeod Pitch Method. Returns {f, clarity} or null.
+function mpm(buf, sr, minF, maxF) {
+  const N = buf.length;
+  const tauMin = Math.max(2, Math.floor(sr / maxF));
+  const tauMax = Math.min(Math.ceil(sr / minF), (N >> 1));
+  const n = new Float32Array(tauMax + 2);
+  // m(tau) running: sum of squares over overlapping region
+  let m = 0; for (let i = 0; i < N; i++) m += 2 * buf[i] * buf[i];
+  for (let tau = 0; tau <= tauMax + 1; tau++) {
+    let r = 0; for (let i = 0; i < N - tau; i++) r += buf[i] * buf[i + tau];
+    if (tau > 0) m -= buf[tau - 1] * buf[tau - 1] + buf[N - tau] * buf[N - tau];
+    n[tau] = m > 0 ? 2 * r / m : 0;
   }
-  // cumulative mean normalised difference
-  let run=0; d[0]=1;
-  for (let tau=1; tau<=tauMax; tau++){ run+=d[tau]; d[tau]=run? d[tau]*tau/run : 1; }
-  let tau=-1;
-  for (let t=tauMin; t<=tauMax; t++) {
-    if (d[t] < 0.2) { while (t+1<=tauMax && d[t+1]<d[t]) t++; tau=t; break; }
+  // key maxima: max of each positive lobe after first negative zero crossing
+  const peaks = [];
+  let t = 1;
+  while (t <= tauMax && n[t] > 0) t++;          // skip lag-0 lobe
+  while (t <= tauMax) {
+    while (t <= tauMax && n[t] <= 0) t++;
+    let best = -1, bi = -1;
+    while (t <= tauMax + 1 && n[t] > 0) { if (n[t] > best) { best = n[t]; bi = t; } t++; }
+    if (bi > 0 && t <= tauMax + 1 && bi >= tauMin) peaks.push(bi); // ignore lobe cut at range end
   }
-  if (tau<0) return -1;
-  // parabolic interpolation
-  let x=tau;
-  if (tau>1 && tau<tauMax) {
-    const a=d[tau-1], b=d[tau], c=d[tau+1], den=a+c-2*b;
-    if (den) x = tau + (a-c)/(2*den);
-  }
-  return sr/x;
+  if (!peaks.length) return null;
+  let hi = 0; for (const p of peaks) hi = Math.max(hi, n[p]);
+  const k = 0.9 * hi;
+  let tau = peaks.find(p => n[p] >= k);
+  const a = n[tau - 1], b = n[tau], c = n[tau + 1], den = a + c - 2 * b;
+  const x = den ? tau + (a - c) / (2 * den) : tau;
+  return { f: sr / x, clarity: b };
 }
 
-let ctx, analyser, buf, hist=[], lastSeen=0, wakeLock=null, running=false;
+let frame=0, ctx, analyser, buf, hist=[], lastSeen=0, wakeLock=null, running=false;
 
 async function start() {
   try {
@@ -178,15 +185,17 @@ document.addEventListener('visibilitychange', () => {
 
 function loop() {
   analyser.getFloatTimeDomainData(buf);
+  frame++; if (frame & 1) { requestAnimationFrame(loop); return; }
   let rms=0; for (let i=0;i<buf.length;i++) rms+=buf[i]*buf[i]; rms=Math.sqrt(rms/buf.length);
   const now = performance.now();
   let f = -1;
   if (rms > 0.002) {
-    if (locked) { const f0 = midiToFreq(locked.midi); f = yin(buf, ctx.sampleRate, f0*0.55, f0*1.8); }
-    else f = yin(buf, ctx.sampleRate);
+    const f0 = locked ? midiToFreq(locked.midi) : 0;
+    const r = locked ? mpm(buf, ctx.sampleRate, f0*0.55, f0*1.8) : mpm(buf, ctx.sampleRate, MIN_F, MAX_F);
+    if (r && r.clarity > 0.85) f = r.f;
   }
   if (f > 0) {
-    hist.push(f); if (hist.length>5) hist.shift();
+    hist.push(f); if (hist.length>9) hist.shift();
     const med = [...hist].sort((a,b)=>a-b)[hist.length>>1];
     show(med); lastSeen = now;
   } else if (now - lastSeen > 1200) {
